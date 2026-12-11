@@ -22,8 +22,12 @@
 # given a log-likelihood closure for the margin instead of the copula one.
 #
 # Requires: source('MCMC_BART_copula.R'); source('import_functions.R')
-# Extra packages: dbarts (two-step BART margins), mgcv (two-step GAM margins)
+# Two-step BART margins use the loss-based BART in loss_based_BART_margins.R
+# (sourced below). Extra packages: mgcv (GAM margins); dbarts only if
+# margin_method = "dbarts" (standard-prior BART, optional comparison).
 ################################################################################
+
+source('BART_margin.R')
 
 ################################################################################
 # Small helpers
@@ -85,24 +89,43 @@ gam_rhs <- function(df){
 }
 
 # Estimate F_{j|X}(y | x) for one response.
-#   method   : "bart" (dbarts) or "gam" (mgcv)
+#   method   : "bart"   loss-based BART (MCMC_loss_based_BART, loss_based_BART_margins.R)
+#              "gam"    mgcv GAM (gaulss for location-scale)
+#              "dbarts" standard-prior BART from the dbarts package (optional comparison)
 #   scale    : TRUE  -> location-scale model, Y = mu(x) + sigma(x) * e
 #              FALSE -> location model,       Y = mu(x) + sigma * e
 #   pobs_type: "rank"       -> U = rank(e_hat) / (n + 1)   (error distribution left free)
 #              "parametric" -> U = Phi(e_hat)               (Gaussian errors)
-fit_conditional_margin <- function(y, X, method = c("bart", "gam"),
+fit_conditional_margin <- function(y, X, method = c("bart", "gam", "dbarts"),
                                    scale = TRUE,
                                    pobs_type = c("rank", "parametric"),
-                                   bart_ntree = 200, bart_ndpost = 1000, bart_nskip = 500,
-                                   seed = 1){
+                                   lb_args = list(),            # passed to MCMC_loss_based_BART()
+                                   bart_ntree = 200, bart_ndpost = 1000, bart_nskip = 500,  # dbarts only
+                                   seed = NULL){
   method <- match.arg(method)
   pobs_type <- match.arg(pobs_type)
   X <- as.matrix(X)
   n <- length(y)
-
+  if(!is.null(seed)) set.seed(seed)
+  
   if(method == "bart"){
+    # loss-based BART for the conditional mean
+    fit_mu <- do.call(MCMC_loss_based_BART, c(list(Y = y, X = X), lb_args))
+    mu <- fit_mu$mu
+    if(scale){
+      # loss-based BART on log squared residuals; E[log chi^2_1] = -1.2704
+      r2 <- log((y - mu)^2 + 1e-8)
+      fit_sd <- do.call(MCMC_loss_based_BART, c(list(Y = r2, X = X), lb_args))
+      sigma <- exp((fit_sd$mu + 1.2704) / 2)
+      sigma <- sigma * sd((y - mu) / sigma)
+    } else {
+      sigma <- rep(fit_mu$sigma, n)
+    }
+    fit <- list(mu = fit_mu[c("mu_draws", "sigma_draws", "acceptance", "time")],
+                sd = if(scale) fit_sd[c("mu", "time")] else NULL)
+    
+  } else if(method == "dbarts"){
     if(!requireNamespace("dbarts", quietly = TRUE)) stop("Please install 'dbarts'")
-    set.seed(seed)
     fit_mu <- dbarts::bart(x.train = X, y.train = y, ntree = bart_ntree,
                            ndpost = bart_ndpost, nskip = bart_nskip,
                            verbose = FALSE, keeptrees = FALSE)
@@ -120,7 +143,7 @@ fit_conditional_margin <- function(y, X, method = c("bart", "gam"),
       sigma <- rep(mean(fit_mu$sigma), n)
     }
     fit <- list(mu = fit_mu, sd = if(scale) fit_sd else NULL)
-
+    
   } else {
     if(!requireNamespace("mgcv", quietly = TRUE)) stop("Please install 'mgcv'")
     df <- as.data.frame(X)
@@ -139,10 +162,10 @@ fit_conditional_margin <- function(y, X, method = c("bart", "gam"),
       sigma <- rep(sqrt(fit$sig2), n)
     }
   }
-
+  
   e_hat <- (y - mu) / sigma
   U <- if(pobs_type == "rank") rank(e_hat, ties.method = "average") / (n + 1) else pnorm(e_hat)
-
+  
   list(U = clamp_u(U), mu = mu, sigma = sigma, resid = e_hat,
        method = method, scale = scale, pobs_type = pobs_type, fit = fit)
 }
@@ -153,7 +176,7 @@ fit_conditional_margin <- function(y, X, method = c("bart", "gam"),
 #   X_marg  : covariates for the margins (default: same as X)
 #   ...     : every argument of multichain_MCMC_copula() except X, U1, U2
 two_step_MCMC_copula <- function(Y1, Y2, X, X_marg = X,
-                                 margin_method = c("bart", "gam"),
+                                 margin_method = c("bart", "gam", "dbarts"),
                                  margin_scale = NULL,
                                  pobs_type = c("rank", "parametric"),
                                  margin_args = list(),
@@ -164,7 +187,8 @@ two_step_MCMC_copula <- function(Y1, Y2, X, X_marg = X,
   # default: location-scale GAM (gaulss); location-only BART, since the
   # log-squared-residual BART for sigma(x) is noisy for small n
   if(is.null(margin_scale)) margin_scale <- (margin_method == "gam")
-
+  # "bart" = loss-based BART; settings via margin_args = list(lb_args = list(n.tree = 10, ...))
+  
   t_marg <- system.time({
     m1 <- do.call(fit_conditional_margin,
                   c(list(y = Y1, X = X_marg, method = margin_method,
@@ -173,11 +197,11 @@ two_step_MCMC_copula <- function(Y1, Y2, X, X_marg = X,
                   c(list(y = Y2, X = X_marg, method = margin_method,
                          scale = margin_scale, pobs_type = pobs_type), margin_args))
   })[["elapsed"]]
-
+  
   t_cop <- system.time({
     fit <- multichain_MCMC_copula(X = X, U1 = m1$U, U2 = m2$U, ...)
   })[["elapsed"]]
-
+  
   fit$margins <- list(m1 = m1[c("mu", "sigma", "U", "method", "scale", "pobs_type")],
                       m2 = m2[c("mu", "sigma", "U", "method", "scale", "pobs_type")])
   fit$U1 <- m1$U
@@ -200,10 +224,10 @@ update_margin_trees <- function(which, y_s, U_other, eta, s_j,
                                 prior_list, moves.prob, cont.unif, include.split,
                                 prop_sigma_m, var_param_1_m, var_param_2_m,
                                 var_list = NULL, adapt = FALSE){
-
+  
   n.tree.m <- length(tree_list)
   idx.vec <- seq_len(n.tree.m)
-
+  
   if(which == 1){
     ll_marg <- function(f, y, u_other){
       u <- clamp_u(pnorm((y - f) / s_j))
@@ -215,12 +239,12 @@ update_margin_trees <- function(which, y_s, U_other, eta, s_j,
       sum(dnorm(y, f, s_j, log = TRUE)) + cop_ll(eta, u_other, u)
     }
   }
-
+  
   df_list <- vector("list", n.tree.m)
   for(t in idx.vec){
     res_f <- rowSums(pred_mat[, idx.vec != t, drop = FALSE])
     tv <- if(adapt) var_list[[t]]$cov else NULL
-
+    
     step <- BART_single_step(X = X_marg,
                              res_theta = res_f,
                              U1 = y_s, U2 = U_other,
@@ -239,7 +263,7 @@ update_margin_trees <- function(which, y_s, U_other, eta, s_j,
                              var_param_1 = var_param_1_m, var_param_2 = var_param_2_m,
                              theta_var_list = tv,
                              idx.tree = t)
-
+    
     tree_list[[t]] <- step$tree
     sig2_vec[t] <- as.numeric(step$df_res$sig2)
     pred_mat[, t] <- get_value_tree(step$tree, X_marg)
@@ -283,41 +307,41 @@ MCMC_copula_joint <- function(n.iter, n.burn,
                               init_margins = NULL,
                               store.marg.trees = TRUE,
                               verbose = 0){
-
+  
   X <- prep_X(X)
   X_marg <- prep_X(X_marg)
   n <- nrow(X)
-
+  
   cop_ll <- get_cop_loglik_fun(cop_type)
   log_prior_fun <- get_log_prior_fun(prior_type)
   log_prior_m <- get_log_prior_fun("N")
-
+  
   # standardise responses; everything below is on the standardised scale
   m_y <- c(mean(Y1), mean(Y2)); s_y <- c(sd(Y1), sd(Y2))
   y1 <- (Y1 - m_y[1]) / s_y[1]
   y2 <- (Y2 - m_y[2]) / s_y[2]
-
+  
   # ---- initial state -------------------------------------------------------
   idx.tree.vec <- seq_len(n.tree)
   idx.m.vec <- seq_len(n.tree.marg)
-
+  
   last.tree.list <- vector("list", n.tree)
   res_theta_list <- matrix(0, nrow = n, ncol = n.tree)
   sig_2 <- rinvgamma(n.tree, shape = var_param_1, scale = var_param_2)
-
+  
   trees_m1 <- vector("list", n.tree.marg); trees_m2 <- trees_m1
   pred_m1 <- matrix(0, n, n.tree.marg);    pred_m2 <- pred_m1
   sig2_m1 <- rinvgamma(n.tree.marg, shape = var_param_1_marg, scale = var_param_2_marg)
   sig2_m2 <- rinvgamma(n.tree.marg, shape = var_param_1_marg, scale = var_param_2_marg)
   s1 <- 1; s2 <- 1
-
+  
   # optional starting values for sigma_1, sigma_2 (original scale),
   # e.g. init_margins = list(sigma1 = 1, sigma2 = 1)
   if(!is.null(init_margins)){
     if(!is.null(init_margins$sigma1)) s1 <- mean(init_margins$sigma1) / s_y[1]
     if(!is.null(init_margins$sigma2)) s2 <- mean(init_margins$sigma2) / s_y[2]
   }
-
+  
   # ---- storage -------------------------------------------------------------
   trees.for.iter <- vector("list", n.iter)
   df_res.for.iter <- vector("list", n.iter)
@@ -330,25 +354,25 @@ MCMC_copula_joint <- function(n.iter, n.burn,
   sigma_out <- matrix(NA_real_, n.iter, 2, dimnames = list(NULL, c("sigma1", "sigma2")))
   loglik_out <- matrix(NA_real_, n.iter, 3, dimnames = list(NULL, c("copula", "margin1", "margin2")))
   acc_sig <- c(0, 0); step_sd <- c(sigma_step, sigma_step)
-
+  
   var_list <- NULL; var_m1 <- NULL; var_m2 <- NULL
   st_time <- Sys.time()
-
+  
   for(idx.iter in seq_len(n.iter)){
-
+    
     use_adapt <- adapt && (idx.iter > n.burn)
-
+    
     # ---- current pseudo-observations ---------------------------------------
     f1 <- rowSums(pred_m1); f2 <- rowSums(pred_m2)
     U1 <- clamp_u(pnorm((y1 - f1) / s1))
     U2 <- clamp_u(pnorm((y2 - f2) / s2))
-
+    
     # ---- 1. copula trees (identical to MCMC_copula) -----------------------
     df_res.list <- vector("list", n.tree)
     for(idx.tree in idx.tree.vec){
       theta_var_list_in <- if(use_adapt) var_list[[idx.tree]]$cov else NULL
       res_theta <- rowSums(res_theta_list[, idx.tree.vec != idx.tree, drop = FALSE])
-
+      
       new_tree_single <- BART_single_step(X = X,
                                           res_theta = res_theta,
                                           U1 = U1, U2 = U2,
@@ -367,14 +391,14 @@ MCMC_copula_joint <- function(n.iter, n.burn,
                                           var_param_1 = var_param_1, var_param_2 = var_param_2,
                                           theta_var_list = theta_var_list_in,
                                           idx.tree = idx.tree)
-
+      
       last.tree.list[[idx.tree]] <- new_tree_single$tree
       sig_2[idx.tree] <- as.numeric(new_tree_single$df_res$sig2)
       df_res.list[[idx.tree]] <- new_tree_single$df_res
       res_theta_list[, idx.tree] <- get_value_tree(new_tree_single$tree, X)
     }
     eta <- rowSums(res_theta_list)
-
+    
     # ---- 2. margin 1: trees, then sigma_1 ----------------------------------
     up1 <- update_margin_trees(1, y1, U2, eta, s1, trees_m1, pred_m1, sig2_m1,
                                X_marg, cop_ll, log_prior_m, prior_list, moves.prob,
@@ -383,11 +407,11 @@ MCMC_copula_joint <- function(n.iter, n.burn,
                                var_list = var_m1, adapt = use_adapt)
     trees_m1 <- up1$trees; pred_m1 <- up1$pred; sig2_m1 <- up1$sig2
     f1 <- rowSums(pred_m1)
-
+    
     ss1 <- update_margin_sigma(1, y1, f1, s1, U2, eta, cop_ll, a_sig, b_sig, step_sd[1])
     s1 <- ss1$s; acc_sig[1] <- acc_sig[1] + ss1$acc
     U1 <- clamp_u(pnorm((y1 - f1) / s1))
-
+    
     # ---- 3. margin 2: trees, then sigma_2 ----------------------------------
     up2 <- update_margin_trees(2, y2, U1, eta, s2, trees_m2, pred_m2, sig2_m2,
                                X_marg, cop_ll, log_prior_m, prior_list, moves.prob,
@@ -396,18 +420,18 @@ MCMC_copula_joint <- function(n.iter, n.burn,
                                var_list = var_m2, adapt = use_adapt)
     trees_m2 <- up2$trees; pred_m2 <- up2$pred; sig2_m2 <- up2$sig2
     f2 <- rowSums(pred_m2)
-
+    
     ss2 <- update_margin_sigma(2, y2, f2, s2, U1, eta, cop_ll, a_sig, b_sig, step_sd[2])
     s2 <- ss2$s; acc_sig[2] <- acc_sig[2] + ss2$acc
     U2 <- clamp_u(pnorm((y2 - f2) / s2))
-
+    
     # tune sigma step size during the burn-in only (target ~0.44)
     if(idx.iter <= n.burn && idx.iter %% 50 == 0){
       rate <- acc_sig / 50
       step_sd <- step_sd * exp(rate - 0.44)
       acc_sig <- c(0, 0)
     }
-
+    
     # ---- adaptive proposal covariances (same scheme as MCMC_copula) --------
     if(idx.iter <= n.burn){
       theta_pred_list[, , idx.iter] <- res_theta_list
@@ -424,7 +448,7 @@ MCMC_copula_joint <- function(n.iter, n.burn,
       var_m1 <- lapply(idx.m.vec, function(x) iter_var(var_m1[[x]]$cov, var_m1[[x]]$mean, pred_m1[, x], idx.iter))
       var_m2 <- lapply(idx.m.vec, function(x) iter_var(var_m2[[x]]$cov, var_m2[[x]]$mean, pred_m2[, x], idx.iter))
     }
-
+    
     # ---- store --------------------------------------------------------------
     trees.for.iter[[idx.iter]] <- last.tree.list
     df_res.for.iter[[idx.iter]] <- df_res.list
@@ -438,15 +462,15 @@ MCMC_copula_joint <- function(n.iter, n.burn,
     loglik_out[idx.iter, ] <- c(cop_ll(eta, U1, U2),
                                 sum(dnorm(y1, f1, s1, log = TRUE)) - n * log(s_y[1]),
                                 sum(dnorm(y2, f2, s2, log = TRUE)) - n * log(s_y[2]))
-
+    
     if(verbose > 0 && idx.iter %% verbose == 0)
       cat("iter", idx.iter, "| loglik", round(sum(loglik_out[idx.iter, ]), 2),
           "| sigma", round(sigma_out[idx.iter, ], 3), "\n")
   }
-
+  
   time_diff <- Sys.time() - st_time
   print(time_diff)
-
+  
   list(trees = trees.for.iter,          # copula trees (same format as MCMC_copula)
        df_res = df_res.for.iter,
        trees_m1 = trees_m1.for.iter,    # marginal trees, standardised scale
@@ -476,7 +500,7 @@ multichain_MCMC_copula_joint <- function(n.iter = 6000,
   } else {
     chain.list <- mclapply_manual(1:n.chain, run_chain, mc.cores = n.cores, seed.list = seed.list)
   }
-
+  
   out <- list(trees = Reduce(c, lapply(chain.list, `[[`, "trees")),
               df_res = Reduce(c, lapply(chain.list, `[[`, "df_res")),
               trees_m1 = Reduce(c, lapply(chain.list, `[[`, "trees_m1")),

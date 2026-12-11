@@ -1,0 +1,81 @@
+	\begin{revised}
+	\section{Conditional margins and the estimation pipeline}\label{sec:margins}
+
+	The hierarchical model in \cref{eq:bayes:hier} is written in terms of copula-scale observations, and it is therefore important to distinguish between three objects: the two conditional marginal distributions $F_{1\mid X}(\cdot\mid x)$ and $F_{2\mid X}(\cdot\mid x)$, and the conditional copula $C(\cdot,\cdot\mid\theta(x))$. Our method targets the third object, the conditional copula parameter $\theta(x)$. However, the first two objects are needed both to define $\theta(x)$ and to construct the data entering the copula likelihood. In this section, we make this dependence explicit, discuss how the conditional margins can be estimated, how the resulting uncertainty can be handled, and how $\theta(x)$ should be interpreted.
+
+	\subsection{Conditional probability integral transforms and pseudo-observations}\label{sec:margins:pit}
+
+	Let $(Y_{1i},Y_{2i},x_i)$, $1\le i\le n$, denote the observed data. Under the conditional version of Sklar's theorem \citep{patton2006}, the random variables
+	\begin{equation}\label{eq:cond:pit}
+		U_{ji} \coloneqq F_{j\mid X}\left(Y_{ji}\mid x_i\right),\qquad j=1,2,
+	\end{equation}
+	are uniformly distributed on $[0,1]$ conditionally on $X=x_i$, and the conditional joint distribution of $(U_{1i},U_{2i})$ given $X=x_i$ is exactly $C(\cdot,\cdot\mid\theta(x_i))$. Since $F_{j\mid X}$ is unknown in practice, $U_{ji}$ is not observable. Instead, we work with the \emph{conditional pseudo-observations}
+	\begin{equation}\label{eq:cond:pseudo}
+		\widehat{U}_{ji} \coloneqq \widehat{F}_{j\mid X}\left(Y_{ji}\mid x_i\right),\qquad j=1,2;\ 1\le i\le n,
+	\end{equation}
+	where $\widehat{F}_{j\mid X}$ is an estimator of the conditional marginal distribution of $Y_j$ given $X$. Throughout the paper, the quantities $(u_{1i},u_{2i})$ in \cref{eq:bayes:hier} and in the posterior of \cref{sec:rjmcmc} denote realisations of $(\widehat{U}_{1i},\widehat{U}_{2i})$ in \cref{eq:cond:pseudo}, so that the copula likelihood is $\prod_{i=1}^n c\left(\widehat{u}_{1i},\widehat{u}_{2i}\mid \theta(x_i)\right)$.
+
+	A useful property for what follows is that the conditional copula is invariant under strictly increasing transformations of each response, even when these transformations depend on $x$. That is, if $\psi_{j,x}$ is strictly increasing for each $x$, then $\left(\psi_{1,x}(Y_1),\psi_{2,x}(Y_2)\right)$ has the same conditional copula given $X=x$ as $(Y_1,Y_2)$. In particular, the conditional copula of the observations, of their conditional probability integral transforms, and of suitably standardised residuals all coincide.
+
+	\subsection{Why unconditional ranks are not sufficient}\label{sec:margins:global}
+
+	A common shortcut is to use global (unconditional) ranks, $\widetilde{U}_{ji} = r_{ji}/(n+1)$, where $r_{ji}$ is the rank of $Y_{ji}$ among $Y_{j1},\dots,Y_{jn}$. These estimate $V_j \coloneqq F_j(Y_j)$, where $F_j$ is the unconditional margin. By the invariance property above, the conditional copula of $(V_1,V_2)$ given $X=x$ is still $C(\cdot,\cdot\mid\theta(x))$. However, the conditional margins of $V_j$ are $G_{j,x}(v)\coloneqq F_{j\mid X}\left(F_j^{-1}(v)\mid x\right)$, which are not uniform unless $F_{j\mid X}(\cdot\mid x)=F_j$ for all $x$. The correct conditional density of $(V_1,V_2)$ given $X=x$ is therefore
+	\begin{equation*}
+		c\left(G_{1,x}(v_1),G_{2,x}(v_2)\mid\theta(x)\right)\,g_{1,x}(v_1)\,g_{2,x}(v_2),
+	\end{equation*}
+	where $g_{j,x}$ is the density of $G_{j,x}$, and not $c\left(v_1,v_2\mid\theta(x)\right)$. Using global ranks in \cref{eq:bayes:hier} is thus a misspecified likelihood whenever the covariate affects the margins. In that case, the posterior of $\theta(x)$ concentrates around the value that minimises the Kullback--Leibler divergence between the true conditional distribution of $(V_1,V_2)$ and the copula family, which in general differs from the conditional copula parameter. In other words, the estimated dependence absorbs the effect of $X$ on the margins.
+
+	A simple example makes this explicit. Suppose that $Y_j = m_j(X) + \varepsilon_j$ for $j=1,2$, where $\varepsilon_1$ and $\varepsilon_2$ are independent and independent of $X$. Then the conditional copula is the independence copula for every $x$, so $\tau(x)=0$. However, if $m_1$ and $m_2$ are both increasing in $x$, the globally ranked data exhibit a strong positive association driven entirely by the common trend, and a model fitted to $(\widetilde{U}_{1i},\widetilde{U}_{2i})$ would report a spurious positive $\tau(x)$. Analogous issues for copula estimation when a covariate affects the margins are discussed by \citet{GIJBELS20111919} and \citet{gijbels2015marginal}. Note that both the life expectancy and literacy rates in \cref{sec:cia} show a clear trend in log-GDP (see \cref{fig:data:dist:LE,fig:data:dist:LT}), so this distinction matters for the interpretation of our case studies.
+
+	\subsection{Estimating the conditional margins}\label{sec:margins:est}
+
+	Our copula model does not rely on a particular choice of $\widehat{F}_{j\mid X}$, and any consistent estimator can be used in \cref{eq:cond:pseudo}. We discuss three options that differ in their assumptions and computational cost.
+
+	\paragraph*{(a) Location--scale regression and residual ranks} Assume that
+	\begin{equation}\label{eq:loc:scale}
+		Y_j = m_j(X) + s_j(X)\,\varepsilon_j,\qquad j=1,2,
+	\end{equation}
+	where $\varepsilon_j$ is independent of $X$ with continuous distribution function $F_{\varepsilon_j}$, and $s_j>0$. Then $F_{j\mid X}(y\mid x) = F_{\varepsilon_j}\left(\{y-m_j(x)\}/s_j(x)\right)$, and the conditional copula of $(Y_1,Y_2)$ given $X=x$ equals the conditional copula of $(\varepsilon_1,\varepsilon_2)$ given $X=x$ by invariance. Given estimates $\widehat{m}_j$ and $\widehat{s}_j$, we form the standardised residuals $\widehat{\varepsilon}_{ji} = \{Y_{ji}-\widehat{m}_j(x_i)\}/\widehat{s}_j(x_i)$ and set $\widehat{U}_{ji} = \widehat{r}_{ji}/(n+1)$, where $\widehat{r}_{ji}$ is the rank of $\widehat{\varepsilon}_{ji}$ among $\widehat{\varepsilon}_{j1},\dots,\widehat{\varepsilon}_{jn}$. Since $\varepsilon_j$ does not depend on $X$, ranking the residuals over the full sample is valid, and we do not need to specify $F_{\varepsilon_j}$ parametrically. The functions $m_j$ and $s_j$ can be estimated with linear or polynomial regression, generalised additive models, or, in keeping with the rest of the paper, with BART for the mean and heteroscedastic BART for the scale \citep{pratola2020heteroscedastic}. The large-sample behaviour of copula estimators based on such residuals has been studied by \citet{gijbels2015marginal}.
+
+	\paragraph*{(b) Nonparametric conditional distribution functions} Without structural assumptions on the margins, one can use a kernel-smoothed conditional empirical distribution function
+	\begin{equation*}
+		\widehat{F}_{j\mid X}(y\mid x) = \sum_{i=1}^n w_{ni}(x,h_j)\,\mathbb{I}\left(Y_{ji}\le y\right),
+	\end{equation*}
+	with, for example, Nadaraya--Watson or local-linear weights $w_{ni}(x,h_j)$ and bandwidth $h_j$ \citep{veraverbeke2011estimation,GIJBELS20111919}. This approach is fully nonparametric, but it is limited to a small number of continuous covariates due to the curse of dimensionality, and the results can be sensitive to the choice of the bandwidth.
+
+	\paragraph*{(c) Joint Bayesian estimation of margins and copula} Alternatively, the conditional margins can be modelled parametrically or semi-parametrically, with parameters $\beta_1,\beta_2$, and estimated jointly with the copula using the full likelihood
+	\begin{equation*}
+		\prod_{i=1}^n c\left(F_{1\mid X}(y_{1i}\mid x_i;\beta_1),F_{2\mid X}(y_{2i}\mid x_i;\beta_2)\mid\theta(x_i)\right)\prod_{j=1}^2 f_{j\mid X}(y_{ji}\mid x_i;\beta_j),
+	\end{equation*}
+	as in \citet{craiu2012mixed}, \citet{levi2018gaussian} and \citet{klein2016simultaneous}. Since our RJ-MCMC algorithm does not require conjugacy or a smooth likelihood, this can be incorporated in the backfitting algorithm of \cref{sec:rjmcmc} by adding a Metropolis--Hastings block for $(\beta_1,\beta_2)$; the tree updates are unchanged, except that the pseudo-observations are recomputed whenever $(\beta_1,\beta_2)$ changes. The price is that misspecification of the copula can now feed back into the estimates of the margins, and that each marginal update requires evaluating the full likelihood.
+
+	In all three cases, the margins must condition on the same covariate vector $X$ as the copula, since the conditional copula is defined with respect to that conditioning set. If a covariate affects only the dependence, or only one of the margins, this is learned from the data rather than imposed by using different conditioning sets. In this respect, BART is a convenient choice for $m_j$ and $s_j$ in option (a), as irrelevant covariates are rarely selected in splitting rules.
+
+	\subsection{Propagation of uncertainty}\label{sec:margins:unc}
+
+	Options (a) and (b) are two-stage procedures, in the spirit of the inference-functions-for-margins and the pseudo-likelihood methods \citep{genest1995semiparametric,joe2005asymptotic}. If the posterior of $\theta(x)$ is computed conditional on a single plug-in estimate $\widehat{F}_{j\mid X}$, then the uncertainty of the first stage is not propagated, and credible intervals for $\theta(x)$ may be too narrow, especially for small $n$. There are three ways to address this. First, option (c) propagates the uncertainty automatically. Second, if the margins are estimated in a Bayesian way (for example, with BART in option (a)), one can draw $S$ samples $F^{(s)}_{j\mid X}$, $s=1,\dots,S$, from the marginal posteriors, compute the corresponding pseudo-observations, run our copula sampler for each, and pool the resulting posterior draws of $\theta(x)$. This is a cut (or modular) posterior \citep{plummer2015cuts}, which accounts for uncertainty in the margins but does not let the copula model inform them; this is often desirable, as it protects the margins against misspecification of the copula family. Third, for frequentist first-stage estimators, the same pooling can be done over bootstrap replicates of $\widehat{F}_{j\mid X}$. % TODO (authors): state which of these is used in Sections 5 and 6.
+
+	\subsection{Complete estimation pipeline}\label{sec:margins:pipeline}
+
+	For clarity, we summarise the complete procedure used in the remainder of the paper.
+	\begin{enumerate}
+		\item \emph{Conditional margins.} For $j=1,2$, estimate $F_{j\mid X}$ using the same covariates as in the copula model, using one of the options in \cref{sec:margins:est}. % TODO (authors): specify the option, e.g. option (a) with BART for m_j and heteroscedastic BART for s_j.
+		\item \emph{Pseudo-observations.} Compute $(\widehat{u}_{1i},\widehat{u}_{2i})$ via \cref{eq:cond:pseudo}, and check that, for each $j$, $\widehat{u}_{ji}$ is approximately uniform and shows no remaining association with $x_i$ (for example, by a scatterplot of $\widehat{u}_{ji}$ against $x_i$ and a rank correlation test).
+		\item \emph{Copula fitting.} Fit the BART conditional copula model of \cref{sec:cond:cop} to $\{(\widehat{u}_{1i},\widehat{u}_{2i},x_i)\}_{i=1}^n$ using C-BART or A-C-BART (\cref{sec:rjmcmc}).
+		\item \emph{Uncertainty.} Propagate the uncertainty of step 1 as described in \cref{sec:margins:unc}, or report that the posterior is conditional on the estimated margins.
+		\item \emph{Interpretation.} Report $\theta(x)$, or the implied conditional Kendall's $\tau(x)$, as described below.
+	\end{enumerate}
+
+	\subsection{Interpretation and sensitivity to the marginal specification}\label{sec:margins:interp}
+
+	When the conditional margins are correctly estimated, $\theta(x)$ describes the dependence between $Y_1$ and $Y_2$ that remains after the effect of $X$ on each response has been removed, and $\tau(x)$ is the conditional Kendall's tau of $(Y_1,Y_2)$ given $X=x$ \citep{GIJBELS20111919}. If the margins are misspecified, the pseudo-observations are not conditionally uniform, and, as in \cref{sec:margins:global}, the estimate of $\theta(x)$ may partly reflect the residual effect of $X$ on the margins. Global ranks correspond to the extreme case in which the effect of $X$ on the margins is ignored altogether. The diagnostics in step 2 of the pipeline are a simple way to detect this.
+
+	The same considerations apply to the assessment of goodness-of-fit. Under the model, the pairs $(\widehat{u}_{1i},\widehat{u}_{2i})$ are draws from $C(\cdot,\cdot\mid\theta(x_i))$ with a different parameter for each $i$, so they should not be compared with a single sample drawn from one copula. Instead, a conditional check can be based on the Rosenblatt transform $\widehat{w}_{i} = \partial C(\widehat{u}_{1i},\widehat{u}_{2i}\mid\theta)/\partial u_1\big|_{\theta=\widehat{\theta}(x_i)}$, which, under the model, makes $(\widehat{u}_{1i},\widehat{w}_i)$ approximately independent and uniform on $[0,1]^2$; this can be tested with standard tests of independence and uniformity, and repeated over posterior draws of $\theta(\cdot)$ to account for posterior uncertainty.
+
+	To quantify the sensitivity of our method to the treatment of the margins, we consider the following data-generating process in the simulation study: we draw $x_i\sim U(0,1)$ and $(U_{1i},U_{2i})\sim C(\cdot,\cdot\mid\theta(x_i))$ with $\theta$ determined by $\tau_1$ or $\tau_2$ in \cref{eq:tree:tau}, and set
+	\begin{equation}\label{eq:sim:margins}
+		Y_{1i} = 2x_i + \Phi^{-1}(U_{1i}),\qquad Y_{2i} = \sin(2\pi x_i) + (0.5+x_i)\,\Phi^{-1}(U_{2i}),
+	\end{equation}
+	so that the covariate affects the location of both margins and the scale of the second one, as recommended for non-trivial conditional margins. We then compare the posterior of $\theta(x)$ obtained with (i) the true margins, (ii) margins estimated as in step 1, (iii) a misspecified location-only model for both margins, and (iv) global ranks. % TODO (authors): add results (RMSE, CI-length, CI-cov as in Section 5) once the simulations are run, e.g. as a new table in Section 5.
+	\end{revised}
+
