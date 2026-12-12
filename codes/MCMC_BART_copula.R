@@ -18,7 +18,8 @@ multichain_MCMC_copula <- function(n.iter = 6000,
                                    prop_mu, prop_sigma,
                                    theta_param_1, theta_param_2,
                                    var_param_1, var_param_2,
-                                   prior_type, cop_type, adapt = T){
+                                   prior_type, cop_type, adapt = T,
+                                   freeze_adapt_at = NULL, init = "root", init_leaf_sd = 1){
   
   st_time = Sys.time()
   
@@ -38,7 +39,9 @@ multichain_MCMC_copula <- function(n.iter = 6000,
                                                                                   theta_param_1 = theta_param_1, theta_param_2 = theta_param_2,
                                                                                   var_param_1 = var_param_1, var_param_2 = var_param_2,
                                                                                   prior_type = prior_type, cop_type = cop_type,
-                                                                                  adapt = adapt)})
+                                                                                  adapt = adapt,
+                                                                                  freeze_adapt_at = freeze_adapt_at,
+                                                                                  init = init, init_leaf_sd = init_leaf_sd)})
   }else {
     chain.list <- mclapply_manual(1:n.chain,
                                   \(x) MCMC_copula(n.iter = n.iter, 
@@ -56,7 +59,9 @@ multichain_MCMC_copula <- function(n.iter = 6000,
                                                    theta_param_1 = theta_param_1, theta_param_2 = theta_param_2,
                                                    var_param_1 = var_param_1, var_param_2 = var_param_2,
                                                    prior_type = prior_type, cop_type = cop_type,
-                                                   adapt = adapt),
+                                                   adapt = adapt,
+                                                   freeze_adapt_at = freeze_adapt_at,
+                                                   init = init, init_leaf_sd = init_leaf_sd),
                                   mc.cores = n.cores, seed.list = seed.list)
   }
   tree_list <- lapply(chain.list, function(x) x$trees)
@@ -85,7 +90,10 @@ MCMC_copula <- function(n.iter,
                         prop_mu, prop_sigma, 
                         theta_param_1, theta_param_2, 
                         var_param_1, var_param_2, 
-                        prior_type, cop_type, adapt = T){
+                        prior_type, cop_type, adapt = T,
+                        freeze_adapt_at = NULL,   # stop updating the adaptive covariance after this iteration
+                        init = "root",            # "root": single leaf at 0; "prior": overdispersed random tree
+                        init_leaf_sd = 1){        # sd of the random leaf values when init = "prior"
   
   ##############################################################################
   
@@ -123,6 +131,18 @@ MCMC_copula <- function(n.iter,
   res_theta_list <- matrix(0, nrow = nrow(X), ncol = n.tree)
   
   sig_2 <- rinvgamma(n.tree, shape = var_param_1, scale = var_param_2)
+  
+  # overdispersed starting values: each tree drawn from the loss-based tree prior,
+  # split rules drawn as in the prior, leaf values N(0, init_leaf_sd^2)
+  if(init == "prior"){
+    for(idx.tree in idx.tree.vec){
+      tr0 <- init_tree_from_prior(X, prior_list, init_leaf_sd)
+      if(!is.null(tr0)){
+        last.tree.list[[idx.tree]] <- tr0
+        res_theta_list[, idx.tree] <- get_value_tree(tr0, X)
+      }
+    }
+  }
   
   # params for computation
   
@@ -228,7 +248,8 @@ MCMC_copula <- function(n.iter,
     df_res.for.iter[[idx.iter]] <- df_res.list
     theta_pred_list[, , idx.iter] <- res_theta_list
     
-    var_list <- lapply(idx.tree.vec, function(x)iter_var(var_list[[x]]$cov, var_list[[x]]$mean, theta_pred_list[, x, idx.iter],idx.iter))
+    if(is.null(freeze_adapt_at) || idx.iter < freeze_adapt_at)
+      var_list <- lapply(idx.tree.vec, function(x)iter_var(var_list[[x]]$cov, var_list[[x]]$mean, theta_pred_list[, x, idx.iter],idx.iter))
   }
   
   time_diff <- Sys.time() - st_time
@@ -1093,4 +1114,30 @@ BART_summary <- function(model, x, others = T){
   }
 }
 
+# random starting tree for overdispersed initialisation (uses the existing tree
+# generators; retried if a terminal node ends up without observations)
+set_leaf_values_random <- function(tree_top, sd){
+  if(is.null(tree_top$left) & is.null(tree_top$right)){
+    tree_top$value <- rnorm(1, 0, sd)
+    return(tree_top)
+  }
+  list(left = set_leaf_values_random(tree_top$left, sd),
+       right = set_leaf_values_random(tree_top$right, sd),
+       node.idx = tree_top$node.idx, cond = tree_top$cond)
+}
 
+init_tree_from_prior <- function(X, prior_list, sd, max_try = 50){
+  for(k in seq_len(max_try)){
+    tr <- tryCatch({
+      t0 <- generate_random_binary_tree_from_prior(prior_list$param[1], prior_list$param[2])$tree
+      t0 <- assign_node_idx(t0)
+      t0 <- assign_split_rules(t0, X)
+      set_leaf_values_random(t0, sd)
+    }, error = function(e) NULL)
+    if(is.null(tr)) next
+    nobs <- vapply(get_terminal_nodes_idx(tr),
+                   function(x) nrow(get_obs_at_node(node.idx = x, X = X, tree_top = tr, X.orig = X)), 0)
+    if(all(nobs > 0)) return(tr)
+  }
+  NULL
+}
